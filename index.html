@@ -1,0 +1,549 @@
+<!DOCTYPE html><html lang="fr"><head><meta name="x-poe-datastore-behavior" content="local_only"><meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://code.jquery.com https://unpkg.com https://d3js.org https://threejs.org https://cdn.plot.ly https://stackpath.bootstrapcdn.com https://maps.googleapis.com https://cdn.tailwindcss.com https://ajax.googleapis.com https://kit.fontawesome.com https://cdn.datatables.net https://maxcdn.bootstrapcdn.com https://code.highcharts.com https://tako-static-assets-production.s3.amazonaws.com https://www.youtube.com https://fonts.googleapis.com https://fonts.gstatic.com https://pfst.cf2.poecdn.net https://puc.poecdn.net https://i.imgur.com https://wikimedia.org https://*.icons8.com https://*.giphy.com https://picsum.photos https://images.unsplash.com; frame-src 'self' https://www.youtube.com https://trytako.com; child-src 'self'; manifest-src 'self'; worker-src 'self'; upgrade-insecure-requests; block-all-mixed-content;">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Simulation pédagogique — Hiroshima 1945</title>
+<style>
+  html, body { margin:0; padding:0; overflow:hidden; background:#000; font-family:'Segoe UI',Arial,sans-serif; }
+  canvas { display:block; }
+  #flash { position:fixed; inset:0; background:#fff; opacity:0; pointer-events:none; z-index:50; }
+  #info {
+    position:fixed; top:10px; left:10px; z-index:60;
+    background:rgba(10,12,18,0.85); color:#e8e8e8;
+    padding:10px 13px; border-radius:10px; max-width:300px;
+    border:1px solid rgba(255,255,255,0.12); backdrop-filter:blur(4px);
+  }
+  #info h1 { font-size:13px; margin:0 0 5px 0; color:#ffd27a; }
+  #info p { font-size:11px; line-height:1.4; margin:3px 0; color:#bbb; }
+  #phase { font-size:12px; font-weight:bold; color:#ff9a3c; margin-top:6px; min-height:15px; }
+  #controls {
+    position:fixed; left:0; right:0; bottom:0; z-index:60;
+    background:rgba(10,12,18,0.88); border-top:1px solid rgba(255,255,255,0.12);
+    display:flex; align-items:center; gap:10px; padding:10px 14px;
+    backdrop-filter:blur(4px);
+  }
+  #btnPlay {
+    width:44px; height:34px; border:none; border-radius:6px;
+    background:#c62828; color:#fff; font-size:15px; cursor:pointer; flex-shrink:0;
+  }
+  #slider { flex:1; accent-color:#ff7b1c; cursor:pointer; }
+  #tlabel { color:#9ad1ff; font-size:12px; min-width:74px; text-align:right; font-variant-numeric:tabular-nums; }
+  #speed {
+    background:#263238; color:#fff; border:1px solid #455a64;
+    border-radius:5px; font-size:12px; padding:4px; cursor:pointer;
+  }
+  #hint {
+    position:fixed; right:10px; top:10px; z-index:60;
+    background:rgba(10,12,18,0.7); color:#aaa; font-size:10.5px;
+    padding:7px 10px; border-radius:8px; max-width:170px; line-height:1.45;
+  }
+  @media (max-width:600px) {
+    #info { max-width:200px; } #info p { display:none; } #hint { display:none; }
+  }
+</style>
+</head>
+<body>
+<div id="flash"></div>
+<div id="info">
+  <h1>☢️ Hiroshima — 6 août 1945</h1>
+  <p>« Little Boy » (~15 kt) explose à ~580 m d'altitude. Simulation schématique des phases physiques.</p>
+  <div id="phase">t = 0 — avant la détonation</div>
+</div>
+<div id="hint">🖱️ Glisser : tourner la caméra<br>⚙️ Molette / pincer : zoom<br>⏱️ Timeline : avancer / reculer</div>
+<div id="controls">
+  <button id="btnPlay">▶</button>
+  <input type="range" id="slider" min="0" max="60" step="0.05" value="0">
+  <span id="tlabel">t + 0,0 s</span>
+  <select id="speed">
+    <option value="0.5">×0,5</option>
+    <option value="1" selected="">×1</option>
+    <option value="2">×2</option>
+    <option value="4">×4</option>
+  </select>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+  // ---------- RNG déterministe (simulation rejouable / scrubbable) ----------
+  function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+  const rng = mulberry32(19450806);
+
+  const T_MAX = 60, WAVE_SPEED = 100, BLAST_ALT = 80, VAPOR_R = 95, TOPPLE_R = 480;
+
+  // ---------- Scène ----------
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x8fb6dd);
+  scene.fog = new THREE.Fog(0x8fb6dd, 500, 2200);
+
+  const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.5, 5000);
+  const renderer = new THREE.WebGLRenderer({ antialias:true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  scene.add(new THREE.HemisphereLight(0xd5e8ff, 0x4a4438, 0.9));
+  const sun = new THREE.DirectionalLight(0xfff0d8, 1.0);
+  sun.position.set(300, 420, 180);
+  scene.add(sun);
+  const blastLight = new THREE.PointLight(0xfff3c0, 0, 3000);
+  blastLight.position.set(0, BLAST_ALT, 0);
+  scene.add(blastLight);
+
+  // ---------- Sol : herbe + rues + rivière (texture canvas) ----------
+  const WORLD = 1300, SPACING = 32, STREET = 7, RIVER_X = 180, RIVER_W = 40;
+  (function makeGround(){
+    const S = 2048, c = document.createElement('canvas');
+    c.width = c.height = S;
+    const g = c.getContext('2d');
+    const px = S / WORLD;
+    g.fillStyle = '#6e7f58'; g.fillRect(0,0,S,S);
+    // blocs (trottoirs/parcelles)
+    g.fillStyle = '#9b988e';
+    for (let i=-20;i<=20;i++) for (let j=-20;j<=20;j++){
+      const x=(i*SPACING - SPACING/2 + STREET/2 + WORLD/2)*px;
+      const y=(j*SPACING - SPACING/2 + STREET/2 + WORLD/2)*px;
+      g.fillRect(x, y, (SPACING-STREET)*px, (SPACING-STREET)*px);
+    }
+    // rues
+    g.fillStyle = '#4c4f54';
+    for (let i=-20;i<=20;i++){
+      const p=(i*SPACING - SPACING/2 + WORLD/2)*px;
+      g.fillRect(p - STREET*px/2, 0, STREET*px, S);
+      g.fillRect(0, p - STREET*px/2, S, STREET*px);
+    }
+    // marquage central des grandes avenues
+    g.fillStyle = 'rgba(220,210,160,0.5)';
+    for (let i=-20;i<=20;i+=4){
+      const p=(i*SPACING - SPACING/2 + WORLD/2)*px;
+      g.fillRect(p-0.6*px, 0, 1.2*px, S);
+      g.fillRect(0, p-0.6*px, S, 1.2*px);
+    }
+    // rivière
+    g.fillStyle = '#3f6e8c';
+    g.fillRect((RIVER_X - RIVER_W/2 + WORLD/2)*px, 0, RIVER_W*px, S);
+    g.fillStyle = '#5d8aa8';
+    g.fillRect((RIVER_X - RIVER_W/2 + WORLD/2)*px, 0, 3*px, S);
+    g.fillRect((RIVER_X + RIVER_W/2 - 3 + WORLD/2)*px, 0, 3*px, S);
+    const tex = new THREE.CanvasTexture(c);
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(WORLD, WORLD),
+      new THREE.MeshLambertMaterial({ map: tex })
+    );
+    ground.rotation.x = -Math.PI/2;
+    scene.add(ground);
+    const outer = new THREE.Mesh(
+      new THREE.CircleGeometry(2600, 48),
+      new THREE.MeshLambertMaterial({ color: 0x5d6e4d })
+    );
+    outer.rotation.x = -Math.PI/2; outer.position.y = -0.3;
+    scene.add(outer);
+  })();
+
+  // ponts sur la rivière
+  const bridgeMat = new THREE.MeshLambertMaterial({ color: 0x7d7f84 });
+  for (let j=-5; j<=5; j+=2){
+    const b = new THREE.Mesh(new THREE.BoxGeometry(RIVER_W+10, 1.6, 9), bridgeMat);
+    b.position.set(RIVER_X, 1.1, j*SPACING*2 - SPACING/2);
+    scene.add(b);
+  }
+
+  // zone calcinée
+  const scorch = new THREE.Mesh(
+    new THREE.CircleGeometry(1, 56),
+    new THREE.MeshBasicMaterial({ color: 0x16120d, transparent: true, opacity: 0 })
+  );
+  scorch.rotation.x = -Math.PI/2; scorch.position.y = 0.15;
+  scene.add(scorch);
+
+  // ---------- Façades d'immeubles ----------
+  function facade(base, lit, winColor){
+    const c = document.createElement('canvas'); c.width=64; c.height=128;
+    const g = c.getContext('2d');
+    g.fillStyle = base; g.fillRect(0,0,64,128);
+    g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(0,0,64,5); // corniche
+    for (let y=8;y<122;y+=11) for (let x=5;x<60;x+=10){
+      g.fillStyle = rng()<0.22 ? lit : winColor;
+      g.fillRect(x,y,6,7);
+    }
+    return new THREE.MeshLambertMaterial({ map: new THREE.CanvasTexture(c) });
+  }
+  const facades = [
+    facade('#b9a98c','#ffe9a8','rgba(30,40,55,0.9)'),
+    facade('#a05a48','#ffd98c','rgba(25,30,40,0.9)'),
+    facade('#8d939c','#fff2c4','rgba(40,55,75,0.85)'),
+    facade('#cfc8b8','#ffe9a8','rgba(35,45,60,0.9)'),
+    facade('#6f7e8c','#cfe6ff','rgba(120,160,190,0.55)'),
+    facade('#9c8d78','#ffdf9a','rgba(28,32,40,0.9)')
+  ];
+  const roofMat = new THREE.MeshLambertMaterial({ color: 0x5a5d63 });
+  const charMat = new THREE.MeshLambertMaterial({ color: 0x1b1916 });
+  const boxGeo = new THREE.BoxGeometry(1,1,1); boxGeo.translate(0,0.5,0);
+
+  // ---------- Ville ----------
+  const buildings = [];
+  const trees = [];
+  const treeGeo = new THREE.ConeGeometry(2.6, 9, 7); treeGeo.translate(0,4.5,0);
+  const treeMat = new THREE.MeshLambertMaterial({ color: 0x4a6b35 });
+  const treeCharMat = new THREE.MeshLambertMaterial({ color: 0x221d16 });
+
+  for (let i=-18;i<=18;i++) for (let j=-18;j<=18;j++){
+    const bx = i*SPACING, bz = j*SPACING;
+    if (Math.abs(bx - RIVER_X) < RIVER_W/2 + 8) continue;       // rivière
+    const dist = Math.hypot(bx,bz);
+    if (rng() < 0.07){                                          // parc
+      for (let k=0;k<3;k++){
+        const t = new THREE.Mesh(treeGeo, treeMat);
+        t.position.set(bx+(rng()-0.5)*14, 0, bz+(rng()-0.5)*14);
+        scene.add(t);
+        trees.push({ mesh:t, dist:Math.hypot(t.position.x,t.position.z), dir:rng()*Math.PI*2 });
+      }
+      continue;
+    }
+    if (rng() < 0.12) continue;
+    const g = new THREE.Group();
+    g.position.set(bx+(rng()-0.5)*5, 0, bz+(rng()-0.5)*5);
+    const downtown = 1 + 1.5*Math.exp(-Math.pow((dist-110)/130,2));
+    let h = (10 + rng()*22) * downtown;
+    if (rng() < 0.05) h *= 1.9;                                 // tour isolée
+    const w = 9+rng()*9, d = 9+rng()*9;
+    const fm = facades[Math.floor(rng()*facades.length)];
+    const parts = [];
+    const main = new THREE.Mesh(boxGeo, [fm,fm,roofMat,roofMat,fm,fm]);
+    main.scale.set(w,h,d); g.add(main); parts.push({m:main, orig:main.material});
+    if (rng() < 0.4){                                           // étage en retrait
+      const t2 = new THREE.Mesh(boxGeo, [fm,fm,roofMat,roofMat,fm,fm]);
+      t2.scale.set(w*0.62, h*0.32, d*0.62); t2.position.y = h;
+      g.add(t2); parts.push({m:t2, orig:t2.material});
+      h *= 1.32;
+    }
+    if (rng() < 0.3){                                           // édicule de toit
+      const r = new THREE.Mesh(boxGeo, roofMat);
+      r.scale.set(3,3,3); r.position.y = h;
+      g.add(r); parts.push({m:r, orig:roofMat});
+    }
+    scene.add(g);
+    buildings.push({ g, parts, dist:Math.hypot(g.position.x,g.position.z), h, dir:Math.atan2(g.position.x,g.position.z)+(rng()-0.5)*0.5 });
+  }
+
+  // ---------- Boule de feu + cœur lumineux ----------
+  const fireball = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 32, 24),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true })
+  );
+  scene.add(fireball);
+
+  function smokeTexture(){
+    const c=document.createElement('canvas'); c.width=c.height=128;
+    const g=c.getContext('2d');
+    const grd=g.createRadialGradient(64,64,4,64,64,62);
+    grd.addColorStop(0,'rgba(255,255,255,0.95)');
+    grd.addColorStop(0.5,'rgba(255,255,255,0.42)');
+    grd.addColorStop(1,'rgba(255,255,255,0)');
+    g.fillStyle=grd; g.fillRect(0,0,128,128);
+    return new THREE.CanvasTexture(c);
+  }
+  const smokeTex = smokeTexture();
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: smokeTex, color: 0xffa028, transparent: true,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  }));
+  scene.add(glow);
+
+  // ---------- Onde de choc + mur de poussière ----------
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.93,1,110),
+    new THREE.MeshBasicMaterial({ color:0xffffff, transparent:true, opacity:0, side:THREE.DoubleSide })
+  );
+  ring.rotation.x=-Math.PI/2; ring.position.y=0.5; scene.add(ring);
+  const dust = new THREE.Mesh(
+    new THREE.CylinderGeometry(1,1,1,72,1,true),
+    new THREE.MeshBasicMaterial({ color:0xc9bda6, transparent:true, opacity:0, side:THREE.DoubleSide, depthWrite:false })
+  );
+  scene.add(dust);
+
+  // ---------- Champignon : nuage de sprites déterministe ----------
+  // Toutes les positions sont des fonctions pures de t → navigation avant/arrière possible.
+  const stemH = t => 80 + 430*(1-Math.exp(-t/16));
+  const capR  = t => 50 + 175*(1-Math.exp(-t/14));
+  const tubeR = t => 22 + 60*(1-Math.exp(-t/16));
+  const stemR = t => 20 + 28*(1-Math.exp(-t/20));
+  const baseR = t => 250*(1-Math.exp(-t/7));
+
+  const HOT  = new THREE.Color(1.0,0.46,0.10);
+  const MID  = new THREE.Color(0.56,0.48,0.43);
+  const COLD = new THREE.Color(0.35,0.33,0.32);
+  function heatColor(out, k){ // k: 1=brûlant, 0=froid
+    if (k>0.5) out.copy(MID).lerp(HOT,(k-0.5)*2);
+    else out.copy(COLD).lerp(MID,k*2);
+    return out;
+  }
+  const tmpC = new THREE.Color();
+
+  function newSprite(){
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: smokeTex, transparent:true, depthWrite:false, opacity:0
+    }));
+    scene.add(s);
+    return s;
+  }
+  const stemP=[], capP=[], baseP=[];
+  for (let i=0;i<240;i++) stemP.push({ s:newSprite(), f:rng(), rr:Math.sqrt(rng()), ph:rng()*Math.PI*2, ap:rng()*3, j:rng() });
+  for (let i=0;i<520;i++) capP.push({ s:newSprite(), th:rng()*Math.PI*2, ph0:rng()*Math.PI*2, u:rng(), v:rng(), ap:1.2+rng()*5, j:rng() });
+  for (let i=0;i<260;i++) baseP.push({ s:newSprite(), th:rng()*Math.PI*2, rr:0.55+rng()*0.45, ap:rng()*4, j:rng(), y:3+rng()*12 });
+
+  function fadeIn(t, ap){ return Math.max(0, Math.min(1, (t-ap)/1.6)); }
+
+  function updateCloud(t){
+    const H = stemH(t), R = capR(t), TR = tubeR(t), SR = stemR(t);
+    const heat = Math.exp(-t/6.5);
+    const roll = -2.4*Math.log(1+0.9*t);
+
+    for (const p of stemP){
+      const m = p.s.material;
+      const o = 0.85*fadeIn(t,p.ap);
+      m.opacity = o;
+      if (o<=0){ p.s.visible=false; continue; }
+      p.s.visible = true;
+      const y = 12 + p.f*(H-20);
+      const rad = SR*p.rr*(1+0.22*Math.sin(p.f*9+t*0.4+p.ph));
+      const a = p.ph + p.f*4 + t*0.22*(1-p.f);
+      p.s.position.set(Math.cos(a)*rad, y, Math.sin(a)*rad);
+      const sc = (16+30*p.f)*(1+0.012*t);
+      p.s.scale.set(sc,sc,1);
+      heatColor(tmpC, Math.min(1, heat*(0.5+0.9*p.f)+0.18*p.j));
+      m.color.copy(tmpC);
+    }
+    for (const p of capP){
+      const m = p.s.material;
+      const o = 0.85*fadeIn(t,p.ap);
+      m.opacity = o;
+      if (o<=0){ p.s.visible=false; continue; }
+      p.s.visible = true;
+      const phi = p.ph0 + roll*(0.6+0.5*p.u);
+      const major = R*(0.55+0.5*p.u);
+      const tube = TR*(0.45+0.6*p.v);
+      const rr = major + tube*Math.cos(phi);
+      p.s.position.set(
+        Math.cos(p.th)*rr,
+        H + TR*0.25 + tube*Math.sin(phi),
+        Math.sin(p.th)*rr
+      );
+      const sc = (24+26*p.v)*(1+0.012*t);
+      p.s.scale.set(sc,sc,1);
+      const inner = 0.5+0.5*Math.cos(phi+Math.PI); // intérieur du tore plus chaud
+      heatColor(tmpC, Math.min(1, heat*(0.7+0.8*inner)+0.15*p.j));
+      m.color.copy(tmpC);
+    }
+    const BR = baseR(t);
+    const baseFade = Math.exp(-Math.max(0,t-18)/14);
+    for (const p of baseP){
+      const m = p.s.material;
+      const o = 0.62*fadeIn(t,p.ap)*baseFade;
+      m.opacity = o;
+      if (o<=0){ p.s.visible=false; continue; }
+      p.s.visible = true;
+      const r = BR*p.rr;
+      p.s.position.set(Math.cos(p.th)*r, p.y + t*0.5, Math.sin(p.th)*r);
+      const sc = (20+18*p.j)*(1+0.02*t);
+      p.s.scale.set(sc,sc,1);
+      heatColor(tmpC, Math.min(0.45, heat*0.5+0.12*p.j));
+      m.color.copy(tmpC);
+    }
+  }
+
+  // ---------- État global en fonction de t (déterministe) ----------
+  const flashDiv = document.getElementById('flash');
+  const phaseDiv = document.getElementById('phase');
+
+  function phaseText(t){
+    if (t<=0) return 't = 0 — avant la détonation';
+    if (t<0.4) return '⚡ Éclair thermique aveuglant';
+    if (t<3.5) return '🔥 Boule de feu (millions de °C)';
+    if (t<9) return '💨 Onde de choc — la ville est rasée';
+    if (t<25) return '☁️ Formation du champignon atomique';
+    return '☁️ Le champignon s\'élève (plusieurs km d\'altitude)';
+  }
+
+  function applyState(t){
+    // flash + lumière
+    flashDiv.style.opacity = t>0 ? Math.max(0, 1-t/1.3).toFixed(3) : '0';
+    blastLight.intensity = t>0 ? 70*Math.exp(-t*1.3) : 0;
+
+    // boule de feu
+    if (t>0 && t<9){
+      fireball.visible = true;
+      const fr = 14 + 85*(1-Math.exp(-t*0.8));
+      fireball.scale.setScalar(fr);
+      fireball.position.set(0, BLAST_ALT + 18*t, 0);
+      fireball.material.color.setRGB(1, Math.max(0.35,1-t*0.18), Math.max(0.05,1-t*0.3));
+      fireball.material.opacity = Math.max(0, 1 - Math.max(0,t-4)/4);
+    } else fireball.visible = false;
+
+    // cœur lumineux dans le champignon
+    if (t>0 && t<16){
+      glow.visible = true;
+      glow.position.set(0, stemH(t)*0.92, 0);
+      const gs = 120 + 160*(1-Math.exp(-t/10));
+      glow.scale.set(gs,gs,1);
+      glow.material.opacity = 0.8*Math.exp(-t/5.5);
+    } else glow.visible = false;
+
+    // onde de choc
+    const r = Math.max(0.01, t*WAVE_SPEED);
+    ring.scale.setScalar(r);
+    ring.material.opacity = t>0 ? Math.max(0, 0.75*(1-r/950)) : 0;
+    dust.scale.set(r, 14+Math.min(30,t*4), r);
+    dust.position.y = (14+Math.min(30,t*4))/2;
+    dust.material.opacity = t>0 ? Math.max(0, 0.4*(1-r/1000)) : 0;
+
+    // sol calciné
+    scorch.scale.setScalar(Math.max(0.01, Math.min(450, t*85)));
+    scorch.material.opacity = Math.min(0.85, Math.max(0,t)*0.45);
+
+    // bâtiments — état pur fonction de t
+    for (const b of buildings){
+      const hit = b.dist / WAVE_SPEED;
+      if (t <= hit || b.dist > TOPPLE_R + 80){
+        b.g.visible = true;
+        b.g.rotation.set(0,0,0);
+        b.g.position.y = 0;
+        b.g.scale.set(1,1,1);
+        const charStand = t>hit && b.dist<=620;
+        for (const p of b.parts) p.m.material = charStand ? charMat : p.orig;
+        continue;
+      }
+      for (const p of b.parts) p.m.material = charMat;
+      if (b.dist < VAPOR_R){
+        const p = Math.min(1,(t-hit)/0.5);
+        b.g.visible = p < 1;
+        b.g.scale.set(1, Math.max(0.001,1-p), 1);
+        b.g.rotation.set(0,0,0); b.g.position.y = 0;
+      } else {
+        const p = Math.min(1,(t-hit)/1.2);
+        const e = p*p*(3-2*p);
+        b.g.visible = true;
+        b.g.rotation.set(Math.cos(b.dir)*e*1.35, 0, Math.sin(b.dir)*e*1.35);
+        b.g.position.y = -e*b.h*0.5;
+        b.g.scale.set(1, 1-e*0.45, 1);
+      }
+    }
+    for (const tr of trees){
+      const hit = tr.dist / WAVE_SPEED;
+      if (t <= hit){
+        tr.mesh.rotation.set(0,0,0); tr.mesh.material = treeMat;
+      } else {
+        const p = Math.min(1,(t-hit)/0.8);
+        tr.mesh.material = treeCharMat;
+        tr.mesh.rotation.set(Math.cos(tr.dir)*p*1.45, 0, Math.sin(tr.dir)*p*1.45);
+      }
+    }
+
+    updateCloud(Math.max(0,t));
+
+    // ciel qui s'assombrit
+    const k = Math.min(1, Math.max(0,t)/40)*0.5;
+    scene.background.setRGB(0.56-0.22*k, 0.71-0.34*k, 0.87-0.5*k);
+    scene.fog.color.copy(scene.background);
+    sun.intensity = 1.0 - 0.45*k;
+
+    phaseDiv.textContent = phaseText(t);
+  }
+
+  // ---------- Caméra orbitale libre ----------
+  let azim = 0.7, polar = 1.12, camDist = 460;
+  const target = new THREE.Vector3(0,120,0);
+  let dragging = false, lastX = 0, lastY = 0, pinchD = 0;
+  const dom = renderer.domElement;
+
+  dom.addEventListener('mousedown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+  addEventListener('mousemove', e => {
+    if (!dragging) return;
+    azim -= (e.clientX-lastX)*0.005;
+    polar = Math.max(0.12, Math.min(1.52, polar - (e.clientY-lastY)*0.004));
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  addEventListener('mouseup', () => dragging = false);
+  dom.addEventListener('wheel', e => {
+    e.preventDefault();
+    camDist = Math.max(120, Math.min(2200, camDist*(1+e.deltaY*0.0012)));
+  }, { passive:false });
+  dom.addEventListener('touchstart', e => {
+    if (e.touches.length===1){ dragging=true; lastX=e.touches[0].clientX; lastY=e.touches[0].clientY; }
+    else if (e.touches.length===2){
+      dragging=false;
+      pinchD=Math.hypot(e.touches[0].clientX-e.touches[1].clientX, e.touches[0].clientY-e.touches[1].clientY);
+    }
+  }, { passive:true });
+  dom.addEventListener('touchmove', e => {
+    e.preventDefault();
+    if (e.touches.length===1 && dragging){
+      azim -= (e.touches[0].clientX-lastX)*0.006;
+      polar = Math.max(0.12, Math.min(1.52, polar-(e.touches[0].clientY-lastY)*0.005));
+      lastX=e.touches[0].clientX; lastY=e.touches[0].clientY;
+    } else if (e.touches.length===2){
+      const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX, e.touches[0].clientY-e.touches[1].clientY);
+      camDist=Math.max(120, Math.min(2200, camDist*pinchD/d));
+      pinchD=d;
+    }
+  }, { passive:false });
+  dom.addEventListener('touchend', () => dragging=false);
+
+  // ---------- Timeline ----------
+  let simT = 0, playing = false, speed = 1;
+  const slider = document.getElementById('slider');
+  const tlabel = document.getElementById('tlabel');
+  const btnPlay = document.getElementById('btnPlay');
+  document.getElementById('speed').addEventListener('change', e => speed = parseFloat(e.target.value));
+  slider.addEventListener('input', () => { simT = parseFloat(slider.value); });
+  btnPlay.addEventListener('click', () => {
+    if (!playing && simT >= T_MAX) simT = 0;
+    playing = !playing;
+    btnPlay.textContent = playing ? '⏸' : '▶';
+  });
+
+  // ---------- Boucle ----------
+  const clock = new THREE.Clock();
+  function animate(){
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    if (playing){
+      simT = Math.min(T_MAX, simT + dt*speed);
+      slider.value = simT;
+      if (simT >= T_MAX){ playing = false; btnPlay.textContent = '▶'; }
+    }
+    tlabel.textContent = 't + ' + simT.toFixed(1).replace('.',',') + ' s';
+
+    applyState(simT);
+
+    // secousse à l'arrivée de l'onde sur la caméra (déterministe)
+    const arrive = camDist / WAVE_SPEED;
+    let sx=0, sy=0;
+    if (simT > arrive){
+      const a = 6*Math.exp(-(simT-arrive)/1.5);
+      sx = Math.sin(simT*53.7)*a; sy = Math.sin(simT*47.1+2)*a;
+    }
+    const ty = 60 + 0.28*stemH(Math.max(0,simT));
+    target.y += (ty - target.y)*0.04;
+    camera.position.set(
+      target.x + camDist*Math.sin(polar)*Math.sin(azim) + sx,
+      target.y + camDist*Math.cos(polar) + sy,
+      target.z + camDist*Math.sin(polar)*Math.cos(azim)
+    );
+    camera.lookAt(target);
+
+    renderer.render(scene, camera);
+  }
+
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth/innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  applyState(0);
+  animate();
+})();
+</script>
+
+
+</body></html>
